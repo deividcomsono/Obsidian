@@ -1,3 +1,21 @@
+## 27.11.2026
+
+```diff
+[features]
++ Library:UpdateDependencyBoxes(true) to update dependency boxes immediately
++ Groupbox:Resize(true) to resize without the animation
+
+[changes]
++ Dependency boxes and groupbox sizes now update once per frame (Depbox.Visible updates on the next frame)
++ Groupbox resizing in hidden tabs is now skipped until the tab is opened
++ Groupbox resize animation now only plays for visible groupboxes
++ Dropdown lists and context menus are now created and sized when first opened
++ Large UIs load about 3.5x faster
+
+[fixed]
++ Fixed a memory leak with resizing or collapsing groupboxes and opening context menus
+```
+
 ## 08.11.2026
 
 ```diff

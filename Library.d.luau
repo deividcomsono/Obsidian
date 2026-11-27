@@ -963,7 +963,7 @@ export type Groupbox = BaseGroupbox & {
     Connections: { RBXScriptConnection },
     Destroyed: boolean,
 
-    Resize: (self: Groupbox) -> (),
+    Resize: (self: Groupbox, Instant: boolean?) -> (),
     SetDescription: (self: Groupbox, Description: string?) -> (),
     SetCollapsed: (self: Groupbox, Collapsed: boolean) -> (),
     ToggleCollapsed: (self: Groupbox) -> (),
@@ -1481,7 +1481,7 @@ export type Library = {
     ImageManager: ImageManager,
 
     -- Methods
-    UpdateDependencyBoxes: (self: Library) -> (),
+    UpdateDependencyBoxes: (self: Library, Immediate: boolean?) -> (),
     UpdateAddons: (self: Library, Parent: any) -> (),
     UpdateSearch: (self: Library, SearchText: string) -> (),
     AddToRegistry: (self: Library, Instance: GuiObject, Properties: { [string]: string | Color3 | () -> Color3 }) -> (),
