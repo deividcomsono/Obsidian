@@ -210,7 +210,7 @@ local Library = {
     ActiveLoading = nil,
 
     --// Context Menu \\--
-    ContextMenus = {}, 
+    ContextMenus = {},
 
     --// Corners \\--
     Corners = {},
@@ -772,6 +772,9 @@ end
 local function Trim(Text: string)
     return Text:match("^%s*(.-)%s*$")
 end
+local function IsNumberPrefix(Text: string)
+    return Text ~= "" and tonumber(Text .. "0") ~= nil
+end
 local function Round(Value, Rounding)
     assert(Rounding >= 0, "Invalid rounding number.")
 
@@ -780,6 +783,14 @@ local function Round(Value, Rounding)
     end
 
     return tonumber(string.format("%." .. Rounding .. "f", Value))
+end
+local function ToUDim(Offset: number, ParentLength: number)
+    local Whole = math.floor(Offset)
+    if Offset == Whole or ParentLength <= 0 then
+        return UDim.new(0, Whole)
+    end
+
+    return UDim.new((Offset - Whole) / ParentLength, Whole)
 end
 
 --// Fuzzy Search \\--
@@ -952,7 +963,110 @@ local function GetTeams()
     return TeamList
 end
 
-function Library:UpdateDependencyBoxes()
+--// Deferred Layout \\--
+local QueuedResizes = {}
+local ResizeFlushQueued = false
+local SearchUpdateQueued = false
+local DependencyUpdateQueued = false
+
+local function IsTabShown(Tab): boolean
+    if Tab.ParentTab then
+        return Tab.ParentTab.ActiveSubTab == Tab and Library.ActiveTab == Tab.ParentTab
+    end
+
+    return Library.ActiveTab == Tab
+end
+
+local function FlushResizes()
+    ResizeFlushQueued = false
+
+    local Boxes = QueuedResizes
+    QueuedResizes = {}
+
+    if Library.Unloaded then
+        return
+    end
+
+    for Box in Boxes do
+        if not Box.Destroyed then
+            Box:Resize()
+        end
+    end
+end
+
+local function QueueResize(Box)
+    if not Box or Box.Destroyed or not Box.Resize then
+        return
+    end
+
+    local Tab = Box.Tab
+    if not Box.PoppedOut and typeof(Tab) == "table" and Tab.Groupboxes and not IsTabShown(Tab) then
+        Tab.DirtyBoxes = Tab.DirtyBoxes or {}
+        Tab.DirtyBoxes[Box] = true
+        return
+    end
+
+    QueuedResizes[Box] = true
+    if ResizeFlushQueued then
+        return
+    end
+
+    ResizeFlushQueued = true
+    task.defer(FlushResizes)
+end
+
+local function FlushTabLayout(Tab)
+    if not Tab then
+        return
+    end
+
+    local Boxes = Tab.DirtyBoxes
+    if Boxes then
+        Tab.DirtyBoxes = nil
+
+        for Box in Boxes do
+            if not Box.Destroyed then
+                Box:Resize(true)
+            end
+        end
+    end
+
+    if Tab.ActiveSubTab then
+        FlushTabLayout(Tab.ActiveSubTab)
+    end
+end
+
+local function QueueSearchUpdate()
+    if SearchUpdateQueued then
+        return
+    end
+
+    SearchUpdateQueued = true
+    task.defer(function()
+        SearchUpdateQueued = false
+
+        if Library.Searching and not Library.Unloaded then
+            Library:UpdateSearch(Library.SearchText)
+        end
+    end)
+end
+
+function Library:UpdateDependencyBoxes(Immediate: boolean?)
+    if not Immediate then
+        if DependencyUpdateQueued then
+            return
+        end
+
+        DependencyUpdateQueued = true
+        task.defer(Library.UpdateDependencyBoxes, Library, true)
+        return
+    end
+
+    DependencyUpdateQueued = false
+    if Library.Unloaded then
+        return
+    end
+
     for _, Depbox in Library.DependencyBoxes do
         Depbox:Update(true)
     end
@@ -1227,7 +1341,7 @@ local function ApplySearchToTab(Tab, Search)
 
         --// Update Groupbox Size and Visibility if found any element
         if VisibleElements > 0 then
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             HasVisible = true
         end
         Groupbox.BoxHolder.Visible = VisibleElements > 0
@@ -1360,7 +1474,7 @@ local function ResetTab(Tab)
             RestoreDepbox(Depbox)
         end
 
-        Groupbox:Resize()
+        QueueResize(Groupbox)
         Groupbox.BoxHolder.Visible = Groupbox.Visible ~= false
         SyncPopOutVisibility(Groupbox)
     end
@@ -1499,14 +1613,12 @@ function Library:SetDPIScale(DPIScale: number)
         UIScale.Scale = Library.DPIScale - (tonumber(Library.ScalesOffset[UIScale]) or 0)
     end
 
-    task.defer(function()
-        for _, Option in Options do
-            if Option.Type == "Dropdown" then
-                Option:RecalculateListSize()
-                Option:RefreshPool()
-            end
+    for _, Option in Options do
+        if Option.Type == "Dropdown" then
+            Option:RecalculateListSize()
+            Option:RefreshPool()
         end
-    end)
+    end
 
     for _, Notification in Library.Notifications do
         Notification:Resize()
@@ -1615,6 +1727,10 @@ local function FillInstance(Table: { [string]: any }, Instance: GuiObject)
     local ThemeProperties = Library.Registry[Instance] or {}
 
     for key, value in Table do
+        if key == "Parent" then
+            continue
+        end
+
         if key ~= "Text" then
             local SchemeValue = GetSchemeValue(value)
 
@@ -1629,8 +1745,12 @@ local function FillInstance(Table: { [string]: any }, Instance: GuiObject)
         Instance[key] = value
     end
 
-    if GetTableSize(ThemeProperties) > 0 then
+    if next(ThemeProperties) ~= nil then
         Library.Registry[Instance] = ThemeProperties
+    end
+
+    if Table.Parent ~= nil then
+        Instance.Parent = Table.Parent
     end
 end
 
@@ -1640,7 +1760,6 @@ local function New(ClassName: string, Properties: { [string]: any }): any
     if Templates[ClassName] then
         FillInstance(Templates[ClassName], Instance)
     end
-    FillInstance(Properties, Instance)
 
     if Properties["Parent"] and not Properties["ZIndex"] then
         pcall(function()
@@ -1648,6 +1767,7 @@ local function New(ClassName: string, Properties: { [string]: any }): any
         end)
     end
 
+    FillInstance(Properties, Instance)
     return Instance
 end
 
@@ -1929,7 +2049,7 @@ do
 end
 
 local function RestoreMouseIcon()
-    pcall(function() 
+    pcall(function()
         RunService:UnbindFromRenderStep(Library.ShowCursorBinding)
         RunService.RenderStepped:Wait()
     end)
@@ -1989,7 +2109,7 @@ do
                 game:HttpGet("https://raw.githubusercontent.com/notpoiu/lucide-roblox-direct/refs/heads/main/source.lua")
             ) :: () -> IconModule)()
         end)
-        
+
         if OnlineFetchIcons and OnlineIcons then
             Library:SetIconModule(OnlineIcons)
         end
@@ -2998,7 +3118,7 @@ function Library:MakeBoxPopOut(Box: any, Options: {
             Placeholder:Destroy()
             Placeholder = nil
         end
-        
+
         PlaceholderHeader = nil
 
         if Float then
@@ -3705,7 +3825,7 @@ function Library:AddContextMenu(
             CanvasSize = UDim2.fromOffset(0, 0),
             ScrollBarImageColor3 = "OutlineColor",
             ScrollBarThickness = List == 2 and 2 or 0,
-            Size = typeof(Size) == "function" and Size() or Size,
+            Size = typeof(Size) == "function" and UDim2.new() or Size,
             TopImage = "rbxasset://textures/ui/Scroll/scroll-middle.png",
             Visible = false,
             ZIndex = 1,
@@ -3714,7 +3834,7 @@ function Library:AddContextMenu(
     else
         Menu = New("Frame", {
             BackgroundColor3 = "BackgroundColor",
-            Size = typeof(Size) == "function" and Size() or Size,
+            Size = typeof(Size) == "function" and UDim2.new() or Size,
             Visible = false,
             ZIndex = 1,
             Parent = ParentGui,
@@ -3787,6 +3907,7 @@ function Library:AddContextMenu(
 
         List = nil,
         Signal = nil,
+        SizeSignal = nil,
 
         Size = Size,
         Offset = Offset,
@@ -3812,23 +3933,16 @@ function Library:AddContextMenu(
         })
     end
 
+    local function GetTargetSize()
+        return typeof(Table.Size) == "function" and Table.Size() or Table.Size
+    end
+
     local function SetPosition()
         local OffsetValue = typeof(Table.Offset) == "function" and Table.Offset() or Table.Offset
 
         Menu.Position = UDim2.fromOffset(
             math.floor(Holder.AbsolutePosition.X + OffsetValue[1]),
             math.floor(Holder.AbsolutePosition.Y + OffsetValue[2])
-        )
-    end
-
-    local function SetSize()
-        local TargetSize = typeof(Table.Size) == "function" and Table.Size() or Table.Size
-
-        Menu.Size = UDim2.new(
-            TargetSize.X.Scale,
-            math.round(TargetSize.X.Offset),
-            TargetSize.Y.Scale,
-            math.round(TargetSize.Y.Offset)
         )
     end
 
@@ -3859,14 +3973,7 @@ function Library:AddContextMenu(
         Menu.Parent = TargetParent
 
         SetPosition()
-
-        local TargetSize = typeof(Table.Size) == "function" and Table.Size() or Table.Size
-        TargetSize = UDim2.new(
-            TargetSize.X.Scale,
-            math.round(TargetSize.X.Offset),
-            TargetSize.Y.Scale,
-            math.round(TargetSize.Y.Offset)
-        )
+        local TargetSize = GetTargetSize()
 
         if typeof(ActiveCallback) == "function" then
             Library:SafeCallback(ActiveCallback, true)
@@ -3893,11 +4000,7 @@ function Library:AddContextMenu(
             local Tween = TweenService:Create(Menu, TweenInfo, { Size = OpenSize })
             Table.OpenCloseTween = Tween
 
-            local Connection; Connection = Library:GiveSignal(Tween.Completed:Once(function()
-                if Connection then
-                    Connection:Disconnect()
-                end
-
+            Tween.Completed:Once(function()
                 if Table.OpenCloseTween == Tween then
                     StopTween(Table.OpenCloseTween, true)
                     Table.OpenCloseTween = nil
@@ -3906,17 +4009,17 @@ function Library:AddContextMenu(
                         Menu.AutomaticSize = Enum.AutomaticSize.Y
                     end
                 end
-            end))
+            end)
 
             Tween:Play()
         else
-            SetSize()
+            Menu.Size = TargetSize
             Menu.Visible = true
         end
 
         Table.SizeSignal = Holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-            if not Table.AutoSizeY then
-                SetSize()
+            if not Table.AutoSizeY and not Table.OpenCloseTween then
+                Menu.Size = GetTargetSize()
             end
         end)
 
@@ -3981,11 +4084,7 @@ function Library:AddContextMenu(
             local Tween = TweenService:Create(Menu, TweenInfo, { Size = CollapsedSize })
             Table.OpenCloseTween = Tween
 
-            local Connection; Connection = Library:GiveSignal(Tween.Completed:Once(function(PlaybackState)
-                if Connection then
-                    Connection:Disconnect()
-                end
-
+            Tween.Completed:Once(function()
                 if Table.OpenCloseTween == Tween then
                     StopTween(Table.OpenCloseTween, true)
                     Table.OpenCloseTween = nil
@@ -3995,7 +4094,7 @@ function Library:AddContextMenu(
                         Menu.AutomaticSize = Enum.AutomaticSize.Y
                     end
                 end
-            end))
+            end)
 
             Tween:Play()
         else
@@ -4013,12 +4112,18 @@ function Library:AddContextMenu(
 
     function Table:SetSize(Size)
         Table.Size = Size
-        SetSize()
+
+        if typeof(Size) ~= "function" or Table.Active then
+            Menu.Size = GetTargetSize()
+        end
     end
 
     function Table:SetPosition(Offset)
         Table.Offset = Offset
-        SetPosition()
+
+        if Table.Active then
+            SetPosition()
+        end
     end
 
     function Table:Destroy()
@@ -6834,7 +6939,7 @@ do
             })
         end
 
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         local Divider = {
             Connections = {},
@@ -6851,7 +6956,7 @@ do
 
         function Divider:SetVisible(Value)
             Holder.Visible = Value == true
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Divider:Destroy()
@@ -6872,7 +6977,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         table.insert(Groupbox.Elements, Divider)
@@ -6949,7 +7054,7 @@ do
             Label.Visible = Visible
 
             TextLabel.Visible = Label.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Label:SetText(Text: string)
@@ -6957,7 +7062,7 @@ do
             TextLabel.Text = Text
 
             Label:Display()
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         if Label.DoesWrap then
@@ -6972,7 +7077,7 @@ do
                 Label:Display()
                 Last = TextLabel.AbsoluteSize
 
-                Groupbox:Resize()
+                QueueResize(Groupbox)
             end))
         else
             New("UIListLayout", {
@@ -6984,7 +7089,7 @@ do
             })
         end
 
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Label.TextLabel = TextLabel
         Label.Container = Container
@@ -7028,7 +7133,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
 
             if Data.Idx then
                 Labels[Data.Idx] = nil
@@ -7376,7 +7481,7 @@ do
                 SubButton.Visible = Visible
 
                 SubButton.Base.Visible = SubButton.Visible
-                Groupbox:Resize()
+                QueueResize(Groupbox)
             end
 
             function SubButton:SetText(Text: string)
@@ -7485,7 +7590,7 @@ do
             Button.Visible = Visible
 
             Holder.Visible = Button.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Button:SetText(Text: string)
@@ -7505,7 +7610,7 @@ do
         end
 
         Button:UpdateColors()
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Button.Holder = Holder
         table.insert(Groupbox.Elements, Button)
@@ -7558,7 +7663,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
 
             if Info.Idx then
                 Buttons[Info.Idx] = nil
@@ -7746,7 +7851,7 @@ do
             Toggle.Visible = Visible
 
             Button.Visible = Toggle.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Toggle:SetText(Text: string)
@@ -7773,7 +7878,7 @@ do
         end
 
         Toggle:Display()
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Toggle.TextLabel = Label
         Toggle.Container = Container
@@ -7817,7 +7922,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Toggles[Idx] = nil
         end
 
@@ -8021,7 +8126,7 @@ do
             Toggle.Visible = Visible
 
             Button.Visible = Toggle.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Toggle:SetText(Text: string)
@@ -8048,7 +8153,7 @@ do
         end
 
         Toggle:Display()
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Toggle.TextLabel = Label
         Toggle.Container = Container
@@ -8092,7 +8197,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Toggles[Idx] = nil
         end
 
@@ -8266,7 +8371,7 @@ do
             Input.Visible = Visible
 
             Holder.Visible = Input.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Input:SetText(Text: string)
@@ -8289,6 +8394,7 @@ do
         else
             table.insert(Input.Connections, Box:GetPropertyChangedSignal("Text"):Connect(function()
                 if Box.Text == Input.Value then return end
+                if Input.Numeric and not tonumber(Box.Text) and IsNumberPrefix(Box.Text) then return end
 
                 Input:SetValue(Box.Text)
             end))
@@ -8310,6 +8416,10 @@ do
                 return
             end
 
+            if not Input.Finished and Box.Text ~= Input.Value then
+                Box.Text = Input.Value
+            end
+
             Library.Registry[BoxStroke].Color = "OutlineColor"
             TweenService:Create(BoxStroke, Library.TweenInfo, {
                 Color = Library.Scheme.OutlineColor,
@@ -8321,7 +8431,7 @@ do
             Input.TooltipTable.Disabled = Input.Disabled
         end
 
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Input.Holder = Holder
         Input.Label = Label
@@ -8370,7 +8480,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Options[Idx] = nil
         end
 
@@ -8619,7 +8729,7 @@ do
             Slider.Visible = Visible
 
             Holder.Visible = Slider.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Slider:SetText(Text: string)
@@ -8645,9 +8755,8 @@ do
             local LastValidText = ""
             table.insert(Slider.Connections, InputTextBox:GetPropertyChangedSignal("Text"):Connect(function()
                 local Text = InputTextBox.Text
-                local AsNum = tonumber(Text)
 
-                if #tostring(Text) > 0 and not AsNum and Text ~= "-" then
+                if #Text > 0 and not IsNumberPrefix(Text) then
                     InputTextBox.Text = LastValidText
                 else
                     if Slider.Rounding == 0 and Text:find("%.") then
@@ -8655,10 +8764,9 @@ do
                         return
                     end
 
-                    local DecimalPos = Text:find("%.")
-                    if DecimalPos and Slider.Rounding > 0 then
-                        local Decimals = #Text - DecimalPos
-                        if Decimals > Slider.Rounding then
+                    local Decimals = Text:match("%.(%d*)")
+                    if Decimals and Slider.Rounding > 0 then
+                        if #Decimals > Slider.Rounding then
                             InputTextBox.Text = LastValidText
                             return
                         end
@@ -8758,7 +8866,7 @@ do
 
         Slider:UpdateColors()
         Slider:Display()
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Slider.Holder = Holder
         table.insert(Groupbox.Elements, Slider)
@@ -8789,7 +8897,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Options[Idx] = nil
         end
 
@@ -8994,7 +9102,7 @@ do
 
         local function GetAlignedWidth()
             local Left = math.floor(DisplayContainer.AbsolutePosition.X + 0.5)
-            local Right = math.floor(DisplayContainer.AbsolutePosition.X + 0.5 + DisplayContainer.AbsoluteSize.X)
+            local Right = math.floor(DisplayContainer.AbsolutePosition.X + DisplayContainer.AbsoluteSize.X + 0.5)
 
             return (Right - Left) / Library.DPIScale
         end
@@ -9003,10 +9111,10 @@ do
         MenuTable = Library:AddContextMenu(
             DisplayContainer,
             function()
-                return UDim2.fromOffset(GetAlignedWidth(), 0)
+                return UDim2.new(ToUDim(GetAlignedWidth(), MenuTable.Menu.Parent.AbsoluteSize.X), UDim.new())
             end,
             function()
-                return { 0.5, DisplayContainer.AbsoluteSize.Y + 1 }
+                return { 0.5, DisplayContainer.AbsoluteSize.Y + 1.5 }
             end,
             2,
             function(Active: boolean)
@@ -9069,10 +9177,10 @@ do
                     Extra += 40
                 end
 
-                Width = math.max(Width, TextWidth + Extra)
+                Width = math.max(Width, math.ceil(TextWidth + Extra))
             end
 
-            return math.ceil(Width)
+            return Width
         end
 
         function Dropdown:RecalculateListSize(Count)
@@ -9080,10 +9188,10 @@ do
             local Y = math.clamp(ItemCount * ItemHeight, 0, Info.MaxVisibleDropdownItems * ItemHeight)
 
             MenuTable.Menu.CanvasSize = UDim2.fromOffset(0, ItemCount * ItemHeight)
-            MenuTable.Menu.ScrollBarThickness = (ItemCount * ItemHeight > Y) and 2 or 0
+            MenuTable.Menu.ScrollBarThickness = ItemCount * ItemHeight > Y and 2 or 0
 
             MenuTable:SetSize(function()
-                return UDim2.fromOffset(GetListWidth(), Y)
+                return UDim2.new(ToUDim(GetListWidth(), MenuTable.Menu.Parent.AbsoluteSize.X), UDim.new(0, Y))
             end)
         end
 
@@ -9710,14 +9818,24 @@ do
 
             RecomputeFilteredEntries()
 
-            MenuTable.Menu.CanvasPosition = Vector2.new(0, 0)
+            if MenuTable.Menu.CanvasPosition ~= Vector2.zero then
+                MenuTable.Menu.CanvasPosition = Vector2.zero
+            end
 
             Dropdown:RefreshPool()
             Dropdown:RecalculateListSize(#FilteredEntries)
         end
 
-        for _ = 1, PoolSize do
-            table.insert(Pool, CreatePoolRow())
+        local EnsurePool = function()
+            if #Pool > 0 then
+                return
+            end
+
+            for _ = 1, PoolSize do
+                table.insert(Pool, CreatePoolRow())
+            end
+
+            Dropdown:RefreshPool()
         end
 
         table.insert(Dropdown.Connections, MenuTable.Menu:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
@@ -9900,7 +10018,7 @@ do
             Dropdown.Visible = Visible
 
             Holder.Visible = Dropdown.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Dropdown:SetText(Text: string)
@@ -9925,6 +10043,7 @@ do
                 return
             end
 
+            EnsurePool()
             MenuTable:Toggle()
         end
 
@@ -9996,7 +10115,7 @@ do
         Dropdown:UpdateColors()
         Dropdown:Display()
         Dropdown:BuildDropdownList()
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Dropdown.Holder = Holder
         Dropdown.Label = Label
@@ -10047,7 +10166,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Options[Idx] = nil
         end
 
@@ -10288,14 +10407,14 @@ do
             Viewport.Object = Object
             ;(Viewport.Object :: PVInstance).Parent = ViewportFrame
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Viewport:SetHeight(Height: number)
             assert(Height > 0, "Height must be greater than 0.")
 
             Holder.Size = UDim2.new(1, 0, 0, Height)
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Viewport:Focus()
@@ -10384,10 +10503,10 @@ do
             Viewport.Visible = Visible
 
             Holder.Visible = Viewport.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Viewport.Holder = Holder
         table.insert(Groupbox.Elements, Viewport)
@@ -10412,7 +10531,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Options[Idx] = nil
         end
 
@@ -10498,7 +10617,7 @@ do
 
             Image.Height = Height
             Holder.Size = UDim2.new(1, 0, 0, Height)
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Image:SetImage(NewImage: string)
@@ -10557,10 +10676,10 @@ do
             Image.Visible = Visible
 
             Holder.Visible = Image.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Image.Holder = Holder
         table.insert(Groupbox.Elements, Image)
@@ -10579,7 +10698,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Options[Idx] = nil
         end
 
@@ -10649,7 +10768,7 @@ do
 
             Video.Height = Height
             Holder.Size = UDim2.new(1, 0, 0, Height)
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Video:SetVideo(NewVideo: string)
@@ -10694,10 +10813,10 @@ do
             Video.Visible = Visible
 
             Holder.Visible = Video.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         Video.Holder = Holder
         Video.VideoFrame = VideoFrameInstance
@@ -10723,7 +10842,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Options[Idx] = nil
         end
 
@@ -10765,14 +10884,14 @@ do
 
         Passthrough.Instance.Parent = Holder
 
-        Groupbox:Resize()
+        QueueResize(Groupbox)
 
         function Passthrough:SetHeight(Height: number)
             assert(typeof(Height) == "number" and Height > 0, "Height must be a number greater than 0.")
 
             Passthrough.Height = Height
             Holder.Size = UDim2.new(1, 0, 0, Height)
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Passthrough:SetInstance(Instance: Instance)
@@ -10794,7 +10913,7 @@ do
             Passthrough.Visible = Visible
 
             Holder.Visible = Passthrough.Visible
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         Passthrough.Holder = Holder
@@ -10820,7 +10939,7 @@ do
                 table.remove(Groupbox.Elements, ElemIdx)
             end
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Options[Idx] = nil
         end
 
@@ -10866,7 +10985,7 @@ do
 
         function Depbox:Resize()
             DepboxContainer.Size = UDim2.new(1, 0, 0, DepboxList.AbsoluteContentSize.Y / Library.DPIScale)
-            Groupbox:Resize()
+            QueueResize(Groupbox)
         end
 
         function Depbox:Update(CancelSearch)
@@ -10904,11 +11023,9 @@ do
             Depbox.Visible = true
             DepboxContainer.Visible = true
             if not Library.Searching then
-                task.defer(function()
-                    Depbox:Resize()
-                end)
+                QueueResize(Depbox)
             elseif not CancelSearch then
-                Library:UpdateSearch(Library.SearchText)
+                QueueSearchUpdate()
             end
         end
 
@@ -10917,7 +11034,7 @@ do
                 return
             end
 
-            Depbox:Resize()
+            QueueResize(Depbox)
         end))
 
         function Depbox:SetupDependencies(Dependencies)
@@ -10932,7 +11049,7 @@ do
         end
 
         table.insert(Depbox.Connections, DepboxContainer:GetPropertyChangedSignal("Visible"):Connect(function()
-            Depbox:Resize()
+            QueueResize(Depbox)
         end))
 
         setmetatable(Depbox, BaseGroupbox)
@@ -11078,7 +11195,7 @@ do
                 DepGroupboxContainer.Visible = true
                 DepGroupbox:Resize()
             elseif not CancelSearch then
-                Library:UpdateSearch(Library.SearchText)
+                QueueSearchUpdate()
             end
         end
 
@@ -12505,10 +12622,10 @@ function Library:CreateWindow(WindowInfo)
             if not Menu.Active then
                 local HolderActive = false
                 for _, Other in Library.ContextMenus do
-                    if Other == Menu then 
+                    if Other == Menu then
                         continue
                     end
-   
+
                     if Other.Active and Other.Holder == Menu.Holder then
                         HolderActive = true
                         break
@@ -12625,7 +12742,7 @@ function Library:CreateWindow(WindowInfo)
         if WindowInfo.EnableCompacting then
             ApplyCompact()
         end
-    
+
         RefreshWindowTitleSize()
         if not IsCompact then
             LastExpandedWidth = Width
@@ -13805,11 +13922,14 @@ function Library:CreateWindow(WindowInfo)
             end
             Groupbox.RefreshBoxHolderLayout = RefreshBoxHolderLayout
 
-            function Groupbox:Resize()
+            function Groupbox:Resize(Instant: boolean?)
                 if ResizeTween then
                     StopTween(ResizeTween, true)
                     ResizeTween = nil
                 end
+
+                local CanAnimate = not Instant and Groupbox.LaidOut and (Groupbox.PoppedOut or IsTabShown(Tab))
+                Groupbox.LaidOut = true
 
                 local TopSize = (GroupboxTop.AbsoluteSize.Y / Library.DPIScale)
                 local ContentSize = (GroupboxList.AbsoluteContentSize.Y / Library.DPIScale) + 14
@@ -13828,23 +13948,19 @@ function Library:CreateWindow(WindowInfo)
                 GroupboxContainer.Size = UDim2.new(1, 0, 0, ContainerSize)
                 GroupboxLine.Visible = not Groupbox.Collapsed
 
-                if Library.Animations and Library.Animations.Groupbox then
+                if CanAnimate and Library.Animations and Library.Animations.Groupbox and GroupboxHolder.Size ~= TargetSize then
                     local TweenInfo = Library.GroupboxTweenInfo or TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
                     local Tween = TweenService:Create(GroupboxHolder, TweenInfo, { Size = TargetSize })
                     ResizeTween = Tween
 
-                    local Connection; Connection = Library:GiveSignal(Tween.Completed:Once(function()
-                        if Connection then
-                            Connection:Disconnect()
-                        end
-
+                    Tween.Completed:Once(function()
                         if ResizeTween == Tween then
                             StopTween(ResizeTween, true)
                             ResizeTween = nil
                         end
 
                         RefreshBoxHolderLayout()
-                    end))
+                    end)
 
                     Tween:Play()
                 else
@@ -13858,7 +13974,7 @@ function Library:CreateWindow(WindowInfo)
                     return
                 end
 
-                Groupbox:Resize()
+                QueueResize(Groupbox)
             end))
 
             function Groupbox:SetDescription(Description: string | nil)
@@ -13866,7 +13982,7 @@ function Library:CreateWindow(WindowInfo)
                 GroupboxDescription.Text = Description or ""
                 GroupboxDescription.Visible = (Description ~= nil)
 
-                Groupbox:Resize()
+                QueueResize(Groupbox)
             end
 
             function Groupbox:SetCollapsed(Collapsed: boolean)
@@ -13886,23 +14002,19 @@ function Library:CreateWindow(WindowInfo)
                     local Tween = TweenService:Create(GroupboxCollapseArrow, TweenInfo, { Rotation = TargetRotation })
                     CollapseArrowTween = Tween
 
-                    local Connection; Connection = Library:GiveSignal(Tween.Completed:Connect(function()
-                        if Connection then
-                            Connection:Disconnect()
-                        end
-
+                    Tween.Completed:Once(function()
                         if CollapseArrowTween == Tween then
                             StopTween(CollapseArrowTween, true)
                             CollapseArrowTween = nil
                         end
-                    end))
+                    end)
 
                     Tween:Play()
                 else
                     GroupboxCollapseArrow.Rotation = TargetRotation
                 end
 
-                Groupbox:Resize()
+                QueueResize(Groupbox)
             end
 
             function Groupbox:ToggleCollapsed()
@@ -13917,7 +14029,7 @@ function Library:CreateWindow(WindowInfo)
                 end
 
                 Groupbox.MaxHeight = MaxHeight
-                Groupbox:Resize()
+                QueueResize(Groupbox)
             end
 
             Library:MakeBoxPopOut(Groupbox, {
@@ -13941,7 +14053,7 @@ function Library:CreateWindow(WindowInfo)
                 end,
                 After = function()
                     GroupboxCollapseArrow.Visible = Info.DisableCollapsing ~= true
-                    Groupbox:Resize()
+                    QueueResize(Groupbox)
                 end
             })
 
@@ -13997,7 +14109,7 @@ function Library:CreateWindow(WindowInfo)
                 SyncPopOutVisibility(Groupbox)
 
                 if Visible == true and Library.Searching then
-                    Library:UpdateSearch(Library.SearchText)
+                    QueueSearchUpdate()
                 end
             end
 
@@ -14018,7 +14130,7 @@ function Library:CreateWindow(WindowInfo)
             Groupbox.AddTabbox = AddTabbox
             setmetatable(Groupbox, BaseGroupbox)
 
-            Groupbox:Resize()
+            QueueResize(Groupbox)
             Tab.Groupboxes[Info.Name] = Groupbox
 
             if Info.Visible == false then
@@ -14129,6 +14241,7 @@ function Library:CreateWindow(WindowInfo)
                 SetButtonActive(true)
 
                 if ParentActive then
+                    FlushTabLayout(Tab)
                     Library:PlayTabAnimation(Tab, true, nil, ParentTab.PreviousSubTab)
                     Tab:RefreshSides()
                     ParentTab:UpdateTabInfo()
@@ -14160,10 +14273,11 @@ function Library:CreateWindow(WindowInfo)
             SetButtonActive(true)
             Tab:UpdateTabInfo()
 
+            Library.ActiveTab = Tab
+            FlushTabLayout(Tab)
+
             Library:PlayTabAnimation(Tab, true)
             Tab:RefreshSides()
-
-            Library.ActiveTab = Tab
 
             if Library.Searching then
                 Library:UpdateSearch(Library.SearchText)
