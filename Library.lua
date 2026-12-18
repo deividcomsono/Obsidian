@@ -210,7 +210,7 @@ local Library = {
     ActiveLoading = nil,
 
     --// Context Menu \\--
-    ContextMenus = {}, 
+    ContextMenus = {},
 
     --// Corners \\--
     Corners = {},
@@ -771,6 +771,9 @@ end
 
 local function Trim(Text: string)
     return Text:match("^%s*(.-)%s*$")
+end
+local function IsNumberPrefix(Text: string)
+    return Text ~= "" and tonumber(Text .. "0") ~= nil
 end
 local function Round(Value, Rounding)
     assert(Rounding >= 0, "Invalid rounding number.")
@@ -2038,7 +2041,7 @@ do
 end
 
 local function RestoreMouseIcon()
-    pcall(function() 
+    pcall(function()
         RunService:UnbindFromRenderStep(Library.ShowCursorBinding)
         RunService.RenderStepped:Wait()
     end)
@@ -2098,7 +2101,7 @@ do
                 game:HttpGet("https://raw.githubusercontent.com/notpoiu/lucide-roblox-direct/refs/heads/main/source.lua")
             ) :: () -> IconModule)()
         end)
-        
+
         if OnlineFetchIcons and OnlineIcons then
             Library:SetIconModule(OnlineIcons)
         end
@@ -3107,7 +3110,7 @@ function Library:MakeBoxPopOut(Box: any, Options: {
             Placeholder:Destroy()
             Placeholder = nil
         end
-        
+
         PlaceholderHeader = nil
 
         if Float then
@@ -8372,6 +8375,7 @@ do
         else
             table.insert(Input.Connections, Box:GetPropertyChangedSignal("Text"):Connect(function()
                 if Box.Text == Input.Value then return end
+                if Input.Numeric and not tonumber(Box.Text) and IsNumberPrefix(Box.Text) then return end
 
                 Input:SetValue(Box.Text)
             end))
@@ -8391,6 +8395,10 @@ do
         table.insert(Input.Connections, Box.FocusLost:Connect(function()
             if Input.Disabled then
                 return
+            end
+
+            if not Input.Finished and Box.Text ~= Input.Value then
+                Box.Text = Input.Value
             end
 
             Library.Registry[BoxStroke].Color = "OutlineColor"
@@ -8728,9 +8736,8 @@ do
             local LastValidText = ""
             table.insert(Slider.Connections, InputTextBox:GetPropertyChangedSignal("Text"):Connect(function()
                 local Text = InputTextBox.Text
-                local AsNum = tonumber(Text)
 
-                if #tostring(Text) > 0 and not AsNum and Text ~= "-" then
+                if #Text > 0 and not IsNumberPrefix(Text) then
                     InputTextBox.Text = LastValidText
                 else
                     if Slider.Rounding == 0 and Text:find("%.") then
@@ -8738,10 +8745,9 @@ do
                         return
                     end
 
-                    local DecimalPos = Text:find("%.")
-                    if DecimalPos and Slider.Rounding > 0 then
-                        local Decimals = #Text - DecimalPos
-                        if Decimals > Slider.Rounding then
+                    local Decimals = Text:match("%.(%d*)")
+                    if Decimals and Slider.Rounding > 0 then
+                        if #Decimals > Slider.Rounding then
                             InputTextBox.Text = LastValidText
                             return
                         end
@@ -12589,10 +12595,10 @@ function Library:CreateWindow(WindowInfo)
             if not Menu.Active then
                 local HolderActive = false
                 for _, Other in Library.ContextMenus do
-                    if Other == Menu then 
+                    if Other == Menu then
                         continue
                     end
-   
+
                     if Other.Active and Other.Holder == Menu.Holder then
                         HolderActive = true
                         break
@@ -12709,7 +12715,7 @@ function Library:CreateWindow(WindowInfo)
         if WindowInfo.EnableCompacting then
             ApplyCompact()
         end
-    
+
         RefreshWindowTitleSize()
         if not IsCompact then
             LastExpandedWidth = Width
