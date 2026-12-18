@@ -1,3 +1,25 @@
+## 18.12.2026
+
+```diff
+[features]
++ Numeric inputs and slider right click input now support scientific notation like 1e9 and 2.5e-3
++ ColorPicker animation (Animations.ColorPicker) for opening and closing the color picker
++ KeyPicker key name now fades out and in when it changes (with Animations.KeyPicker enabled)
++ ContextMenu:SetPosition(Offset) to change a context menu's position offset
+
+[changes]
++ Dropdown scrollbar is now only shown when the list has more items than fit
++ Context menus now resize when the element they are attached to is resized
++ ColorPicker resize handle is now smaller and placed in the bottom right corner
+
+[fixed]
++ Fixed dropdown lists not lining up with the dropdown at DPI scales other than 100%
++ Fixed the dropdown scrollbar briefly showing when opening a dropdown
++ Fixed animated menus (KeyPicker, ColorPicker) leaving blank space at DPI scales above 100%
++ Fixed resizing a ColorPicker going off screen at DPI scales above 100%
++ Fixed resizing a ColorPicker moving faster than the mouse at DPI scales above 100%
+```
+
 ## 27.11.2026
 
 ```diff
