@@ -1290,6 +1290,7 @@ export type WindowAnimations = {
     Groupbox: boolean?,
     Dropdown: boolean?,
     KeyPicker: boolean?,
+    ColorPicker: boolean?,
 }
 
 export type WindowInfo = {
@@ -1440,6 +1441,7 @@ export type Library = {
     WindowAnimationInfo: TweenInfo,
     DropdownTransitionInfo: TweenInfo,
     KeyPickerTransitionInfo: TweenInfo,
+    ColorPickerTransitionInfo: TweenInfo,
     GroupboxTweenInfo: TweenInfo,
     RotatingChevronTweenInfo: TweenInfo,
     Animations: {
@@ -1448,6 +1450,7 @@ export type Library = {
         Groupbox: boolean,
         Dropdown: boolean,
         KeyPicker: boolean,
+        ColorPicker: boolean,
     },
     Toggled: boolean,
     Unloaded: boolean,
@@ -1568,7 +1571,7 @@ export type Library = {
         ActiveCallback: ((Active: boolean) -> ())?,
         IgnoreCornerRadius: boolean?,
         SpecificCornersOnly: ("top" | "bottom" | "no_left" | "no_top_left")?,
-        AnimationType: ("Dropdown" | "KeyPicker" | "none")?
+        AnimationType: ("Dropdown" | "KeyPicker" | "ColorPicker" | "none")?
     ) -> ContextMenu,
     AddTooltip: (self: Library, InfoStr: string?, DisabledInfoStr: string?, HoverInstance: GuiObject) -> Tooltip,
     OnUnload: (self: Library, Callback: () -> ()) -> (),
