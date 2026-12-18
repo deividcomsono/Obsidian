@@ -64,7 +64,9 @@ export type ContextMenu = {
     Corner: UICorner?,
     List: UIListLayout?,
     Signal: RBXScriptConnection?,
+    SizeSignal: RBXScriptConnection?,
     Size: UDim2 | () -> UDim2,
+    Offset: { number } | () -> { number },
     AutoSizeY: boolean,
     ParentMenu: ContextMenu?,
 
@@ -72,6 +74,7 @@ export type ContextMenu = {
     Close: (self: ContextMenu) -> (),
     Toggle: (self: ContextMenu) -> (),
     SetSize: (self: ContextMenu, Size: UDim2 | () -> UDim2) -> (),
+    SetPosition: (self: ContextMenu, Offset: { number } | () -> { number }) -> (),
     Destroy: (self: ContextMenu) -> (),
 }
 

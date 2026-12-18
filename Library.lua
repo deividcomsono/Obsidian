@@ -784,6 +784,14 @@ local function Round(Value, Rounding)
 
     return tonumber(string.format("%." .. Rounding .. "f", Value))
 end
+local function ToUDim(Offset: number, ParentLength: number)
+    local Whole = math.floor(Offset)
+    if Offset == Whole or ParentLength <= 0 then
+        return UDim.new(0, Whole)
+    end
+
+    return UDim.new((Offset - Whole) / ParentLength, Whole)
+end
 
 --// Fuzzy Search \\--
 local function LowerText(Text: string): string
@@ -3899,8 +3907,10 @@ function Library:AddContextMenu(
 
         List = nil,
         Signal = nil,
+        SizeSignal = nil,
 
         Size = Size,
+        Offset = Offset,
         AutoSizeY = List == 1,
 
         OpenCloseTween = nil,
@@ -3921,6 +3931,19 @@ function Library:AddContextMenu(
         Table.List = New("UIListLayout", {
             Parent = Menu,
         })
+    end
+
+    local function GetTargetSize()
+        return typeof(Table.Size) == "function" and Table.Size() or Table.Size
+    end
+
+    local function SetPosition()
+        local OffsetValue = typeof(Table.Offset) == "function" and Table.Offset() or Table.Offset
+
+        Menu.Position = UDim2.fromOffset(
+            math.floor(Holder.AbsolutePosition.X + OffsetValue[1]),
+            math.floor(Holder.AbsolutePosition.Y + OffsetValue[2])
+        )
     end
 
     function Table:Open()
@@ -3949,19 +3972,8 @@ function Library:AddContextMenu(
         Menu.Parent = nil
         Menu.Parent = TargetParent
 
-        if typeof(Offset) == "function" then
-            Menu.Position = UDim2.fromOffset(
-                math.floor(Holder.AbsolutePosition.X + Offset()[1]),
-                math.floor(Holder.AbsolutePosition.Y + Offset()[2])
-            )
-        else
-            Menu.Position = UDim2.fromOffset(
-                math.floor(Holder.AbsolutePosition.X + Offset[1]),
-                math.floor(Holder.AbsolutePosition.Y + Offset[2])
-            )
-        end
-
-        local TargetSize = typeof(Table.Size) == "function" and Table.Size() or Table.Size
+        SetPosition()
+        local TargetSize = GetTargetSize()
 
         if typeof(ActiveCallback) == "function" then
             Library:SafeCallback(ActiveCallback, true)
@@ -4005,18 +4017,14 @@ function Library:AddContextMenu(
             Menu.Visible = true
         end
 
-        Table.Signal = Holder:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
-            if typeof(Offset) == "function" then
-                Menu.Position = UDim2.fromOffset(
-                    math.floor(Holder.AbsolutePosition.X + Offset()[1]),
-                    math.floor(Holder.AbsolutePosition.Y + Offset()[2])
-                )
-            else
-                Menu.Position = UDim2.fromOffset(
-                    math.floor(Holder.AbsolutePosition.X + Offset[1]),
-                    math.floor(Holder.AbsolutePosition.Y + Offset[2])
-                )
+        Table.SizeSignal = Holder:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+            if not Table.AutoSizeY and not Table.OpenCloseTween then
+                Menu.Size = GetTargetSize()
             end
+        end)
+
+        Table.Signal = Holder:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
+            SetPosition()
 
             local HolderAllowed = Table.ParentMenu ~= nil or Library:IsInsideFrame(Library.WindowContainer, Holder)
             if not HolderAllowed then
@@ -4044,6 +4052,11 @@ function Library:AddContextMenu(
         if Table.Signal then
             Table.Signal:Disconnect()
             Table.Signal = nil
+        end
+
+        if Table.SizeSignal then
+            Table.SizeSignal:Disconnect()
+            Table.SizeSignal = nil
         end
 
         Table.Active = false
@@ -4100,10 +4113,16 @@ function Library:AddContextMenu(
     function Table:SetSize(Size)
         Table.Size = Size
 
-        if typeof(Size) ~= "function" then
-            Menu.Size = Size
-        elseif Table.Active then
-            Menu.Size = Size()
+        if typeof(Size) ~= "function" or Table.Active then
+            Menu.Size = GetTargetSize()
+        end
+    end
+
+    function Table:SetPosition(Offset)
+        Table.Offset = Offset
+
+        if Table.Active then
+            SetPosition()
         end
     end
 
@@ -9081,11 +9100,18 @@ do
             return ValueImage
         end
 
+        local function GetAlignedWidth()
+            local Left = math.floor(DisplayContainer.AbsolutePosition.X + 0.5)
+            local Right = math.floor(DisplayContainer.AbsolutePosition.X + DisplayContainer.AbsoluteSize.X + 0.5)
+
+            return (Right - Left) / Library.DPIScale
+        end
+
         local MenuTable
         MenuTable = Library:AddContextMenu(
             DisplayContainer,
             function()
-                return UDim2.fromOffset((DisplayContainer.AbsoluteSize.X / Library.DPIScale), 0)
+                return UDim2.new(ToUDim(GetAlignedWidth(), MenuTable.Menu.Parent.AbsoluteSize.X), UDim.new())
             end,
             function()
                 return { 0.5, DisplayContainer.AbsoluteSize.Y + 1.5 }
@@ -9130,7 +9156,7 @@ do
         local TextWidths = {}
 
         local function GetListWidth()
-            local Width = DisplayContainer.AbsoluteSize.X / Library.DPIScale
+            local Width = GetAlignedWidth()
             if not Info.AutoWidth then
                 return Width
             end
@@ -9151,10 +9177,10 @@ do
                     Extra += 40
                 end
 
-                Width = math.max(Width, TextWidth + Extra)
+                Width = math.max(Width, math.ceil(TextWidth + Extra))
             end
 
-            return math.ceil(Width)
+            return Width
         end
 
         function Dropdown:RecalculateListSize(Count)
@@ -9162,9 +9188,10 @@ do
             local Y = math.clamp(ItemCount * ItemHeight, 0, Info.MaxVisibleDropdownItems * ItemHeight)
 
             MenuTable.Menu.CanvasSize = UDim2.fromOffset(0, ItemCount * ItemHeight)
+            MenuTable.Menu.ScrollBarThickness = ItemCount * ItemHeight > Y and 2 or 0
 
             MenuTable:SetSize(function()
-                return UDim2.fromOffset(GetListWidth(), Y)
+                return UDim2.new(ToUDim(GetListWidth(), MenuTable.Menu.Parent.AbsoluteSize.X), UDim.new(0, Y))
             end)
         end
 
